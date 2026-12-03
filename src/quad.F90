@@ -75,9 +75,9 @@ module quad_m
     !! default value for minimum number of refinement values
   integer,       parameter :: DEFAULT_MAX_LEVELS = 18
     !! default value for maximum number of refinement values
-  real(real64),  parameter :: DEFAULT_RTOL_64 = 1e-12
+  real(real64),  parameter :: DEFAULT_RTOL_64    = 1e-12
     !! default value for relative error tolerance for double precision
-  real(real128), parameter :: DEFAULT_RTOL_128 = real(epsilon(1.0_real64), real128)
+  real(real128), parameter :: DEFAULT_RTOL_128   = real(epsilon(1.0_real64), real128)
     !! default value for relative error tolerance for quadruple precision (exact in double precision)
 
   integer, parameter :: N_INIT = 5
@@ -88,8 +88,9 @@ contains
   #:for prec in precisions
   #:set kind = kinds[prec]
   subroutine quad_${prec}$(intg, a, b, par, I, rtol, err, min_levels, max_levels, n_calls)
-    !! general purpose integration routine with derivatives (double exponential integration)
+    !! general purpose integration routine (tanh-sinh, exp-sinh or sinh-sinh)
     procedure(integrand_${prec}$)         :: intg
+      !! integrand
     real(${kind}$),           intent(in)  :: a
       !! lower bound (can be infinite)
     real(${kind}$),           intent(in)  :: b
@@ -273,8 +274,9 @@ contains
   #:for prec in precisions
   #:set kind = kinds[prec]
   subroutine quad_derivatives_${prec}$(intg, a, b, par, I, dI_da, dI_db, dI_dpar, rtol, err, min_levels, max_levels, n_calls)
-    !! general purpose integration routine with derivatives (double exponential integration)
+    !! general purpose integration routine with derivatives (tanh-sinh, exp-sinh or sinh-sinh)
     procedure(integrand_derivatives_${prec}$) :: intg
+      !! integrand
     real(${kind}$),               intent(in)  :: a
       !! lower bound (can be infinite)
     real(${kind}$),               intent(in)  :: b
