@@ -203,7 +203,9 @@ extern void ITHE_quad_derivatives_128(
  * Q(a,b) = integral_a^b f(x) dx on [xmin, xmax] and returns an opaque handle.
  *
  * The returned handle owns allocated memory and must be released with
- * ITHE_integral_table_destruct.
+ * ITHE_integral_table_destruct. The table stores intg and a copy of par;
+ * intg is called again by ITHE_integral_table_get and must remain valid
+ * until the table is destructed.
  *
  * @param xmin     Minimum supported x value for subsequent lookups
  * @param xmax     Maximum supported x value for subsequent lookups
@@ -241,11 +243,10 @@ extern void ITHE_integral_table_destruct(
  * Evaluate a definite integral using a precomputed integral table.
  *
  * Computes Q(a,b) = integral_a^b f(x) dx using the table referenced by tab.
- * For unresolved sub-intervals, the provided callback is used for local
- * quadrature refinement.
+ * For unresolved sub-intervals, the integrand stored by ITHE_integral_table_init
+ * is used for local quadrature refinement.
  *
  * @param tab    Opaque pointer returned by ITHE_integral_table_init
- * @param intg   C function pointer to integrand callback: double f(double x, int n_par, const double *par)
  * @param a      Lower integration bound
  * @param b      Upper integration bound
  * @param rtol   Relative tolerance used during lookup/refinement
@@ -253,7 +254,6 @@ extern void ITHE_integral_table_destruct(
  */
 extern double ITHE_integral_table_get(
   void *tab,
-  ITHE_integrand_64 intg,
   double a,
   double b,
   double rtol

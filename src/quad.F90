@@ -5,7 +5,11 @@
 module quad_m
   !! general purpose integration module (double exponential integration)
 
+  ! when compiling with gfortran
   use, intrinsic :: iso_c_binding,   only: c_double, c_float128, c_int
+  ! when compiling with ifx (no c_float128 in iso_c_binding), use these two lines instead
+  ! use, intrinsic :: iso_c_binding,   only: c_double, c_int
+  ! use, intrinsic :: iso_fortran_env, only: c_float128 => real128
   use, intrinsic :: iso_fortran_env, only: real64, real128
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
 
@@ -14,19 +18,37 @@ module quad_m
   #:set precisions = [ 64, 128 ]
   #:set kinds      = { 64: "real64",   128: "real128"    }
   #:set c_kinds    = { 64: "c_double", 128: "c_float128" }
+  #:set variants   = [ "proc", "type" ]
 
   private
   public quad
   #:for prec in precisions
-  public integrand_${prec}$
-  public integrand_derivatives_${prec}$
+  public integrand_proc_${prec}$, integrand_derivatives_proc_${prec}$
+  public integrand_type_${prec}$, integrand_derivatives_type_${prec}$
   #:endfor
 
-  interface
+  #:for prec in precisions
+  type, abstract :: integrand_type_${prec}$
+    !! integrand object passed in the object-based call
+    !! extend and implement eval to use in quad
+  contains
+    procedure(integrand_type_${prec}$_eval), deferred :: eval
+  end type
+
+  type, abstract :: integrand_derivatives_type_${prec}$
+    !! integrand object with derivatives passed in the object-based call
+  contains
+    procedure(integrand_derivatives_type_${prec}$_eval), deferred :: eval
+  end type
+  #:endfor
+
+  abstract interface
     #:for prec in precisions
+    #:set kind   = kinds[prec]
     #:set c_kind = c_kinds[prec]
-    function integrand_${prec}$(x, n_par, par) result(f) bind(c)
-      import ${c_kinds[prec]}$, c_int
+    function integrand_proc_${prec}$(x, n_par, par) result(f) bind(c)
+      !! integrand function in procedure-based call
+      import ${c_kind}$, c_int
 
       real(${c_kind}$), value, intent(in)  :: x
         !! argument
@@ -38,8 +60,9 @@ module quad_m
         !! return integrand
     end function
 
-    subroutine integrand_derivatives_${prec}$(x, n_par, par, f, df_dx, df_dpar) bind(c)
-      import ${c_kinds[prec]}$, c_int
+    subroutine integrand_derivatives_proc_${prec}$(x, n_par, par, f, df_dx, df_dpar) bind(c)
+      !! integrand function in procedure-based call with derivatives
+      import ${c_kind}$, c_int
 
       real(${c_kind}$), value, intent(in)  :: x
         !! argument
@@ -52,15 +75,45 @@ module quad_m
       real(${c_kind}$),        intent(out) :: df_dx
         !! output derivative of f wrt x
       real(${c_kind}$),        intent(out) :: df_dpar(n_par)
-        !! output derivatives of f wrt p
+        !! output derivatives of f wrt par
+    end subroutine
+
+    function integrand_type_${prec}$_eval(this, x, par) result(f)
+      !! integrand function in object-based call
+      import integrand_type_${prec}$, ${kind}$
+      class(integrand_type_${prec}$), intent(in) :: this
+      real(${kind}$),                 intent(in) :: x
+        !! argument
+      real(${kind}$),                 intent(in) :: par(:)
+        !! additional parameters
+      real(${kind}$)                             :: f
+        !! return integrand
+    end function
+
+    subroutine integrand_derivatives_type_${prec}$_eval(this, x, par, f, df_dx, df_dpar)
+      !! integrand function in object-based call with derivatives
+      import integrand_derivatives_type_${prec}$, ${kind}$
+      class(integrand_derivatives_type_${prec}$), intent(in)  :: this
+      real(${kind}$),                             intent(in)  :: x
+        !! argument
+      real(${kind}$),                             intent(in)  :: par(:)
+        !! additional parameters
+      real(${kind}$),                             intent(out) :: f
+        !! output integrand
+      real(${kind}$),                             intent(out) :: df_dx
+        !! output derivative of f wrt x
+      real(${kind}$),                             intent(out) :: df_dpar(:)
+        !! output derivatives of f wrt par
     end subroutine
     #:endfor
   end interface
 
   interface quad
     #:for prec in precisions
-    module procedure :: quad_${prec}$
-    module procedure :: quad_derivatives_${prec}$
+    #:for var in variants
+    module procedure :: quad_${var}$_${prec}$
+    module procedure :: quad_derivatives_${var}$_${prec}$
+    #:endfor
     #:endfor
   end interface
 
@@ -86,10 +139,14 @@ module quad_m
 contains
 
   #:for prec in precisions
+  #:for var in variants
   #:set kind = kinds[prec]
-  subroutine quad_${prec}$(intg, a, b, par, I, rtol, err, min_levels, max_levels, n_calls)
+  #:set argument = f"procedure(integrand_proc_{prec})" if var == "proc" else f"class(integrand_type_{prec}), intent(in)"
+  #:set intg_call = "intg" if var == "proc" else "intg%eval"
+  #:set intg_args = "x, size(par), par" if var == "proc" else "x, par"
+  subroutine quad_${var}$_${prec}$(intg, a, b, par, I, rtol, err, min_levels, max_levels, n_calls)
     !! general purpose integration routine (tanh-sinh, exp-sinh or sinh-sinh)
-    procedure(integrand_${prec}$)         :: intg
+    ${argument}$                          :: intg
       !! integrand
     real(${kind}$),           intent(in)  :: a
       !! lower bound (can be infinite)
@@ -163,7 +220,7 @@ contains
     end if
 
     ! start sum with first point, w(t=0) = 1 regardless of integration mode
-    f        = intg(x, size(par), par)
+    f        = ${intg_call}$(${intg_args}$)
     n_calls_ = 1
     sum      = f
     sum_err  = huge(sum_err)
@@ -229,7 +286,7 @@ contains
 
           ! evaluate function (reuse value if too close to prev. x)
           if (x /= x_old) then
-            f_tmp = intg(x, size(par), par)
+            f_tmp    = ${intg_call}$(${intg_args}$)
             n_calls_ = n_calls_ + 1
             if (ieee_is_finite(f_tmp)) f = f_tmp
           end if
@@ -270,36 +327,41 @@ contains
     if (present(n_calls)) n_calls = n_calls_
   end subroutine
   #:endfor
+  #:endfor
 
   #:for prec in precisions
+  #:for var in variants
   #:set kind = kinds[prec]
-  subroutine quad_derivatives_${prec}$(intg, a, b, par, I, dI_da, dI_db, dI_dpar, rtol, err, min_levels, max_levels, n_calls)
+  #:set argument = f"procedure(integrand_derivatives_proc_{prec})" if var == "proc" else f"class(integrand_derivatives_type_{prec}), intent(in)"
+  #:set intg_call = "intg" if var == "proc" else "intg%eval"
+  #:set intg_args = "x, size(par), par" if var == "proc" else "x, par"
+  subroutine quad_derivatives_${var}$_${prec}$(intg, a, b, par, I, dI_da, dI_db, dI_dpar, rtol, err, min_levels, max_levels, n_calls)
     !! general purpose integration routine with derivatives (tanh-sinh, exp-sinh or sinh-sinh)
-    procedure(integrand_derivatives_${prec}$) :: intg
+    ${argument}$                          :: intg
       !! integrand
-    real(${kind}$),               intent(in)  :: a
+    real(${kind}$),           intent(in)  :: a
       !! lower bound (can be infinite)
-    real(${kind}$),               intent(in)  :: b
+    real(${kind}$),           intent(in)  :: b
       !! upper bound (can be infinite)
-    real(${kind}$),               intent(in)  :: par(:)
+    real(${kind}$),           intent(in)  :: par(:)
       !! additional parameters passed to the integrand
-    real(${kind}$),               intent(out) :: I
+    real(${kind}$),           intent(out) :: I
       !! output value of the integral
-    real(${kind}$),               intent(out) :: dI_da
+    real(${kind}$),           intent(out) :: dI_da
       !! output derivative of I wrt a
-    real(${kind}$),               intent(out) :: dI_db
+    real(${kind}$),           intent(out) :: dI_db
       !! output derivative of I wrt b
-    real(${kind}$),               intent(out) :: dI_dpar(:)
+    real(${kind}$),           intent(out) :: dI_dpar(:)
       !! output derivatives of I wrt par
-    real(${kind}$), optional,     intent(in)  :: rtol
+    real(${kind}$), optional, intent(in)  :: rtol
       !! relative error tolerance, overestimate (default: DEFAULT_RTOL)
-    real(${kind}$), optional,     intent(out) :: err
+    real(${kind}$), optional, intent(out) :: err
       !! output error estimate
-    integer,        optional,     intent(in)  :: min_levels
+    integer,        optional, intent(in)  :: min_levels
       !! minimum number of refinement levels (default: DEFAULT_MIN_LEVELS)
-    integer,        optional,     intent(in)  :: max_levels
+    integer,        optional, intent(in)  :: max_levels
       !! maximum number of refinement levels (default: DEFAULT_MAX_LEVELS)
-    integer,        optional,     intent(out) :: n_calls
+    integer,        optional, intent(out) :: n_calls
       !! output number of calls to integrand
 
     integer        :: min_levels_, max_levels_, n_calls_
@@ -359,7 +421,7 @@ contains
     end if
 
     ! start sum with first point, w(t=0) = 1 regardless of integration mode
-    call intg(x, size(par), par, f, df_dx, df_dpar)
+    call ${intg_call}$(${intg_args}$, f, df_dx, df_dpar)
     n_calls_  = 1
     sum       = f
     dsum_dbnd = df_dx * dx_dbnd
@@ -432,7 +494,7 @@ contains
 
           ! evaluate function (reuse value if too close to prev. x)
           if (x /= x_old) then
-            call intg(x, size(par), par, f_tmp, df_dx, df_dpar_tmp)
+            call ${intg_call}$(${intg_args}$, f_tmp, df_dx, df_dpar_tmp)
             n_calls_ = n_calls_ + 1
             if (ieee_is_finite(f_tmp)) then
               f       = f_tmp
@@ -492,6 +554,7 @@ contains
     if (present(err)) err = sum_err / (abs(sum) + 1e-16)
     if (present(n_calls)) n_calls = n_calls_
   end subroutine
+  #:endfor
   #:endfor
 
 end module

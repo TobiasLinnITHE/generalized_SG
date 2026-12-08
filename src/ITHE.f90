@@ -5,14 +5,19 @@
 module ITHE_m
   !! C/Fortran interface module, see include/ITHE.h for documentation
 
+  ! when compiling with gfortran
   use, intrinsic :: iso_c_binding,   only: c_bool, c_char, c_double, c_f_pointer, c_f_procpointer, c_float128, c_funptr, &
     &                                      c_int, c_loc, c_null_ptr, c_ptr
+  ! when compiling with ifx (no c_float128 in iso_c_binding), use these lines instead
+  ! use, intrinsic :: iso_c_binding,   only: c_bool, c_char, c_double, c_f_pointer, c_f_procpointer, c_funptr, &
+  !   &                                      c_int, c_loc, c_null_ptr, c_ptr
+  ! use, intrinsic :: iso_fortran_env, only: c_float128 => real128
   use, intrinsic :: iso_fortran_env, only: real64, real128
 
   use generalized_SG_m, only: distribution, inv_distribution, int_distribution, get_edge_current
   use cheb_table_m,     only: cheb_table, funct
   use integral_table_m, only: integral_table, integrand
-  use quad_m,           only: quad, integrand_64, integrand_128, integrand_derivatives_64, integrand_derivatives_128
+  use quad_m,           only: quad, integrand_proc_64, integrand_proc_128, integrand_derivatives_proc_64, integrand_derivatives_proc_128
   use util_m,           only: c2fstring
 
   implicit none
@@ -32,7 +37,7 @@ contains
     integer(c_int), value, intent(in)  :: max_levels
     integer(c_int),        intent(out) :: n_calls
 
-    procedure(integrand_64), pointer :: fintg
+    procedure(integrand_proc_64), pointer :: fintg
 
     call c_f_procpointer(intg, fintg)
 
@@ -52,7 +57,7 @@ contains
     integer(c_int),   value, intent(in)  :: max_levels
     integer(c_int),          intent(out) :: n_calls
 
-    procedure(integrand_128), pointer :: fintg
+    procedure(integrand_proc_128), pointer :: fintg
 
     call c_f_procpointer(intg, fintg)
 
@@ -75,7 +80,7 @@ contains
     integer(c_int), value, intent(in)  :: max_levels
     integer(c_int),        intent(out) :: n_calls
 
-    procedure(integrand_derivatives_64), pointer :: fintg
+    procedure(integrand_derivatives_proc_64), pointer :: fintg
 
     call c_f_procpointer(intg, fintg)
 
@@ -98,7 +103,7 @@ contains
     integer(c_int),   value, intent(in)  :: max_levels
     integer(c_int),          intent(out) :: n_calls
 
-    procedure(integrand_derivatives_128), pointer :: fintg
+    procedure(integrand_derivatives_proc_128), pointer :: fintg
 
     call c_f_procpointer(intg, fintg)
 
@@ -135,20 +140,17 @@ contains
     deallocate (ftab)
   end subroutine
 
-  function ITHE_integral_table_get(tab, intg, a, b, rtol) result(Q) bind(c, name = "ITHE_integral_table_get")
+  function ITHE_integral_table_get(tab, a, b, rtol) result(Q) bind(c, name = "ITHE_integral_table_get")
     type(c_ptr),    value, intent(in) :: tab
-    type(c_funptr), value, intent(in) :: intg
     real(c_double), value, intent(in) :: a
     real(c_double), value, intent(in) :: b
     real(c_double), value, intent(in) :: rtol
     real(c_double)                    :: Q
 
     type(integral_table), pointer :: ftab
-    procedure(integrand), pointer :: fintg
 
     call c_f_pointer(tab, ftab)
-    call c_f_procpointer(intg, fintg)
-    Q = ftab%get(fintg, a, b, rtol)
+    Q = ftab%get(a, b, rtol)
   end function
 
   function ITHE_cheb_table_init(func, n_par, par, xmin, xmax, dx_min, dx_max, rtol, max_degree, logging) result(tab) bind(c, name = "ITHE_cheb_table_init")
