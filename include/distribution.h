@@ -140,6 +140,9 @@ extern double ITHE_gauss_fermi(double eta, int k);
 /**
  * Evaluate the inverse Gauss-Fermi distribution.
  *
+ * F must lie in [F(eta_min), F(eta_max)] of the range passed to ITHE_init_gauss_fermi, otherwise the program
+ * terminates with an error stop.
+ *
  * @param F Distribution value.
  * @return Normalized chemical potential.
  */

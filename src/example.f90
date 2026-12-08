@@ -60,6 +60,9 @@ program example
   print *
   print *
 
+  F    = [1e-3_real64, 0.42_real64]
+  dpot = 7.0_real64
+
   print "(A)", "Gauss-Fermi"
   call init_gauss_fermi(4.0_real64, -40.0_real64, 40.0_real64, LOGGING_INFO)
   call get_edge_current(gauss_fermi, inv_gauss_fermi, int_gauss_fermi, F, dpot, j, dj_dF, dj_ddpot, LOGGING_INFO, status)

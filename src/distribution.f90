@@ -509,7 +509,7 @@ contains
     real(c_double),        intent(in) :: par(n_par)
       !! additional parameters
     real(c_double)                    :: F
-      !! return F(eta)
+      !! return k-th derivative of F(eta)
 
     integer(c_int) :: k
     real(real128) :: t0, minf, pinf, qpar(3), Fe, F0
@@ -554,7 +554,7 @@ contains
     ! k-th derivative of distribution density wrt u = t - eta
     f = fermi_dirac_density(t - eta, k)
 
-    ! d/deta = (-1)**k * d/du with u
+    ! d/deta = (-1)**k * d/du
     if (mod(k, 2) /= 0) f = - f
 
     ! combine
@@ -585,7 +585,7 @@ contains
     ! k-th derivative of distribution density wrt u = t - eta
     f = fermi_dirac_density(t - eta, k)
 
-    ! d/deta = (-1)**k * d/du with u
+    ! d/deta = (-1)**k * d/du
     if (mod(k, 2) /= 0) f = - f
 
     ! combine
@@ -619,13 +619,16 @@ contains
     par(1) = sigma
     do k = 0, 5
       par(2) = k
-      call gf%ctab(k)%init(band_tailing_center, par, eta_min, eta_max, XTOL, 2.0, RTOL, 16, logging)
+      call gf%ctab(k)%init(gauss_fermi_full, par, eta_min, eta_max, XTOL, 2.0, RTOL, 16, logging)
     end do
+
+    gf%F_min = gauss_fermi(eta_min, 0)
+    gf%F_max = gauss_fermi(eta_max, 0)
 
     do k = lbound(itab_fd_1h, 1), ubound(itab_fd_1h, 1)
       if (k == 0) cycle
       par(2) = k
-      call gf%itab(k)%init(eta_min, eta_max, band_tailing_integrand, par, RTOL, 0.0, 1e-10, logging)
+      call gf%itab(k)%init(eta_min, eta_max, gauss_fermi_integrand, par, RTOL, 0.0, 1e-10, logging)
     end do
   end subroutine
 
@@ -649,39 +652,63 @@ contains
       !! return normalized chemical potential corresponding to F
 
     integer,      parameter :: MIN_ITERATIONS = 1
-    integer,      parameter :: MAX_ITERATIONS = 10
+    integer,      parameter :: MAX_ITERATIONS = 50
     real(real64), parameter :: RTOL = 5e-15
 
     integer      :: iteration
-    real(real64) :: deta, err, G, dG_deta
+    real(real64) :: F0, G0, dG0_deta, deta, err, F_err
 
-    ! initial guess
-    if (F <= 0.5_real64) then
-      eta = log(F)
-    else
-      eta = 10
+    ! solve log(G0(eta)) = log(F0) with G0 = G, F0 = F for F <= 0.5 and G0 = 1 - G, F0 = 1 - F for F > 0.5.
+    ! G is the cdf of the sum of a gaussian and a logistic random variable, so log(G) and log(1 - G) are concave and
+    ! monotonic. Newton started on the side of the root with log(G0) <= log(F0) converges monotonically and keeps eta
+    ! between the starting point and the root.
+
+    if ((F < gf%F_min) .or. (F > gf%F_max)) then
+      error stop "F outside of supported range [F(eta_min), F(eta_max)]"
     end if
 
-    ! Newton iteration
+    ! initial guess
+    if (F > 0.5_real64) then
+      ! eta0 is an upper bound of the root since 1 - F(eta) = F(-eta) <= exp(-eta + sigma^2/2)
+      F0  = 1 - F
+      eta = min(0.5 * gf%sigma**2 - log(F0), gf%eta_max)
+    else
+      ! eta0 is a lower bound of the root since F(eta) <= exp(eta + sigma^2/2) (non-degenerate asymptote)
+      F0  = F
+      eta = max(log(F0) - 0.5 * gf%sigma**2, gf%eta_min)
+    end if
+
+    ! Newton iteration on log(G0) - log(F0)
     iteration = 0
-    err = huge(1.0_real64)
-    do while ((iteration < MIN_ITERATIONS) .or. (err > RTOL * abs(eta)))
+    err   = huge(1.0_real64)
+    F_err = huge(1.0_real64)
+    do while ((iteration < MIN_ITERATIONS) .or. ((err > RTOL * abs(eta)) .and. (F_err > RTOL * F)))
       iteration = iteration + 1
       if (iteration > MAX_ITERATIONS) then
         error stop "no convergence after "//int2str(MAX_ITERATIONS)//" iterations"
       end if
 
-      G       = gauss_fermi(eta, 0)
-      dG_deta = gauss_fermi(eta, 1)
+      if (F > 0.5_real64) then
+        if (- eta >= gf%eta_min) then
+          G0 = gauss_fermi(- eta, 0) ! 1 - G(eta) = G(-eta) avoids cancellation
+        else
+          G0 = 1 - gauss_fermi(eta, 0) ! ideally make the table symmetric to avoid this case
+        end if
+        dG0_deta = - gauss_fermi(eta, 1)
+      else
+        G0       = gauss_fermi(eta, 0)
+        dG0_deta = gauss_fermi(eta, 1)
+      end if
 
-      deta = (F - G) / dG_deta
-      eta  = eta + deta
-      err  = abs(deta)
+      deta  = log(F0 / G0) * G0 / dG0_deta
+      eta   = max(gf%eta_min, min(eta + deta, gf%eta_max))
+      err   = abs(deta)
+      F_err = abs(G0 - F0)
     end do
   end function
 
   function int_gauss_fermi(eta1, eta2, k) result(I) bind(c, name = "ITHE_int_gauss_fermi")
-    !! integrate Fermi-Dirac integral with band-tailing exponentiated by k
+    !! integrate Gauss-Fermi integral exponentiated by k
     real(c_double), value, intent(in) :: eta1
       !! lower bound
     real(c_double), value, intent(in) :: eta2
@@ -699,7 +726,7 @@ contains
   end function
 
   function gauss_fermi_integrand(eta, num_par, par) result(F) bind(c)
-    !! Gauss-Fermi integral with band-tailing as integrand for gf%itab
+    !! Gauss-Fermi integral as integrand for gf%itab
     real(c_double), value, intent(in) :: eta
       !! inner argument
     integer(c_int), value, intent(in) :: num_par
@@ -717,6 +744,62 @@ contains
     ! apply exponent (stored in parameter array)
     k = nint(par(2))
     if (k /= 1) F = F**k
+  end function
+
+  function gauss_fermi_full(eta, n_par, par) result(F) bind(c)
+    !! slow evaluation of k-th derivative of Gauss-Fermi integral using numerical quadrature
+    real(c_double), value, intent(in) :: eta
+      !! normalized chemical potential
+    integer(c_int), value, intent(in) :: n_par
+      !! number of additional parameters: 2
+    real(c_double),        intent(in) :: par(n_par)
+      !! additional parameters: [sigma, k]
+    real(c_double)                    :: F
+      !! return k-th derivative of F(eta)
+
+    real(real128) :: minf, pinf, qpar(3), F128
+
+    ! perform numerical quadrature in quad precision (sinh-sinh, integrand is smooth)
+    minf = ieee_value(minf, ieee_negative_inf)
+    pinf = ieee_value(pinf, ieee_positive_inf)
+    qpar(1) = eta
+    qpar(2) = par(1)
+    qpar(3) = par(2)
+    call quad(gauss_fermi_Zf, minf, pinf, qpar, F128)
+
+    ! convert down to double precision
+    F = real(F128, c_double)
+  end function
+
+  function gauss_fermi_Zf(t, n_par, par) result(Zf) bind(c)
+    !! density of states times distribution density for gaussian density of states
+    real(c_float128), value, intent(in) :: t
+      !! integration variable
+    integer(c_int),   value, intent(in) :: n_par
+      !! number of additional parameters: 3
+    real(c_float128),        intent(in) :: par(n_par)
+      !! additional parameters: [eta, sigma, k]
+    real(c_float128)                    :: Zf
+      !! return Z(t) * f(t - eta)
+
+    integer       :: k
+    real(real128) :: eta, sigma, Z, f
+
+    eta   = par(1)
+    sigma = par(2)
+    k     = nint(par(3))
+
+    ! normalized gaussian density of states
+    Z = exp(- 0.5_real128 * (t / sigma)**2) / (sqrt(2 * PI_128) * sigma)
+
+    ! k-th derivative of distribution density wrt u = t - eta
+    f = fermi_dirac_density(t - eta, k)
+
+    ! d/deta = (-1)**k * d/du
+    if (mod(k, 2) /= 0) f = - f
+
+    ! combine
+    Zf = Z * f
   end function
 
 end module

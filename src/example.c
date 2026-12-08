@@ -62,6 +62,10 @@ int main(void) {
   printf("  dj_dF    = %25.16e %25.16e\n", dj_dFL, dj_dFR);
   printf("  dj_ddpot = %25.16e\n\n\n\n", dj_ddpot);
 
+  FL = 1e-3;
+  FR = 0.42;
+  dpot = 7.0;
+
   printf("Gauss-Fermi\n");
   ITHE_get_edge_current(ITHE_gauss_fermi, ITHE_inv_gauss_fermi, ITHE_int_gauss_fermi,
                         FL, FR, dpot, &j, &dj_dFL, &dj_dFR, &dj_ddpot, LOGGING_INFO, &status);

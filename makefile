@@ -67,7 +67,7 @@ build/fermi_dirac_parameters.o: src/fermi_dirac_parameters.f90 build/util.o
 build/fermi_dirac.o: src/fermi_dirac.f90 build/fermi_dirac_parameters.o build/util.o
 	${FC} ${FOPT} -c src/fermi_dirac.f90 -o build/fermi_dirac.o
 
-build/distribution.o: src/distribution.f90 build/fermi_dirac.o build/integral_table.o build/cheb_table.o
+build/distribution.o: src/distribution.f90 build/fermi_dirac.o build/integral_table.o build/cheb_table.o build/quad.o
 	${FC} ${FOPT} -c src/distribution.f90 -o build/distribution.o
 
 build/example: src/example.f90 build/distribution.o build/fermi_dirac.o build/fermi_dirac_parameters.o build/generalized_SG.a
