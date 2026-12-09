@@ -4,7 +4,7 @@
 
 program example
 
-  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite, ieee_value, IEEE_NEGATIVE_INF, IEEE_POSITIVE_INF
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite, ieee_value
   use, intrinsic :: iso_c_binding,   only: c_double, c_int
   use, intrinsic :: iso_fortran_env, only: real64, real128
 
@@ -12,20 +12,22 @@ program example
     &                       maxwell_boltzmann, inv_maxwell_boltzmann, int_maxwell_boltzmann, &
     &                       init_band_tailing, band_tailing, inv_band_tailing, int_band_tailing, &
     &                       init_gauss_fermi, gauss_fermi, inv_gauss_fermi, int_gauss_fermi
-  use generalized_SG_m, only: get_edge_current
+  use generalized_SG_m, only: distribution_genSG, get_edge_current
   use util_m,           only: ber, LOGGING_ERROR, LOGGING_INFO
 
   implicit none
 
-  integer      :: status
-  real(real64) :: F(2), dpot, j, j_SG, dj_dF(2), dj_ddpot
+  integer                  :: status
+  real(real64)             :: F(2), dpot, j, j_SG, dj_dF(2), dj_ddpot
+  type(distribution_genSG) :: fdist
 
   F    = [1.0_real64, 42.0_real64]
   dpot = 7.0_real64
 
   print "(A)", "Maxwell-Boltzmann"
   j_SG = scharfetter_gummel(F, dpot)
-  call get_edge_current(maxwell_boltzmann, inv_maxwell_boltzmann, int_maxwell_boltzmann, F, dpot, j, dj_dF, dj_ddpot, LOGGING_INFO, status)
+  call fdist%init(maxwell_boltzmann, inv_maxwell_boltzmann, int_maxwell_boltzmann)
+  call get_edge_current(fdist, F, dpot, j, dj_dF, dj_ddpot, LOGGING_INFO, status)
   print "(A,2ES25.16E3)", "  FL, FR   = ", F
   print "(A,ES25.16E3)",  "  dpot     = ", dpot
   print "(A,ES25.16E3)",  "  j_SG     = ", j_SG
@@ -38,7 +40,8 @@ program example
 
   print "(A)", "Fermi-Dirac 1/2"
   call init_fermi_dirac(-100.0_real64, 200.0_real64, LOGGING_INFO)
-  call get_edge_current(fermi_dirac_1h, inv_fermi_dirac_1h, int_fermi_dirac_1h, F, dpot, j, dj_dF, dj_ddpot, LOGGING_INFO, status)
+  call fdist%init(fermi_dirac_1h, inv_fermi_dirac_1h, int_fermi_dirac_1h)
+  call get_edge_current(fdist, F, dpot, j, dj_dF, dj_ddpot, LOGGING_INFO, status)
   print "(A,2ES25.16E3)", "  FL, FR   = ", F
   print "(A,ES25.16E3)",  "  dpot     = ", dpot
   print "(A,2ES25.16E3)", "  j        = ", j
@@ -50,7 +53,8 @@ program example
 
   print "(A)", "Fermi-Dirac with band-tailing"
   call init_band_tailing(2.5_real64, -100.0_real64, 200.0_real64, LOGGING_INFO)
-  call get_edge_current(band_tailing, inv_band_tailing, int_band_tailing, F, dpot, j, dj_dF, dj_ddpot, LOGGING_INFO, status)
+  call fdist%init(band_tailing, inv_band_tailing, int_band_tailing)
+  call get_edge_current(fdist, F, dpot, j, dj_dF, dj_ddpot, LOGGING_INFO, status)
   print "(A,2ES25.16E3)", "  FL, FR   = ", F
   print "(A,ES25.16E3)",  "  dpot     = ", dpot
   print "(A,2ES25.16E3)", "  j        = ", j
@@ -65,7 +69,8 @@ program example
 
   print "(A)", "Gauss-Fermi"
   call init_gauss_fermi(4.0_real64, -40.0_real64, 40.0_real64, LOGGING_INFO)
-  call get_edge_current(gauss_fermi, inv_gauss_fermi, int_gauss_fermi, F, dpot, j, dj_dF, dj_ddpot, LOGGING_INFO, status)
+  call fdist%init(gauss_fermi, inv_gauss_fermi, int_gauss_fermi)
+  call get_edge_current(fdist, F, dpot, j, dj_dF, dj_ddpot, LOGGING_INFO, status)
   print "(A,2ES25.16E3)", "  FL, FR   = ", F
   print "(A,ES25.16E3)",  "  dpot     = ", dpot
   print "(A,2ES25.16E3)", "  j        = ", j

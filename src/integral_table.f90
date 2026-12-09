@@ -6,19 +6,37 @@ module integral_table_m
 
   use, intrinsic :: iso_c_binding,   only: c_double, c_int
   use, intrinsic :: iso_fortran_env, only: real64
-  use, intrinsic :: omp_lib,         only: omp_get_max_threads, omp_get_thread_num
+
+  use omp_lib, only: omp_get_max_threads, omp_get_thread_num
 
   use util_m, only: LOGGING_ERROR, LOGGING_INFO
 
   implicit none
 
   private
-  public :: integrand, integral_table
+  public :: integrand, integral_table, integral_table_integrand
 
-  interface
+  type, abstract :: integral_table_integrand
+    !! integrand object passed in the object-based call of integral_table%init
+    !! extend and implement eval to use in integral_table%init
+  contains
+    procedure(integral_table_integrand_eval), deferred :: eval
+  end type
+
+  type, extends(integral_table_integrand) :: integral_table_integrand_proc
+    !! integrand object created in the procedure-based call of integral_table%init
+    procedure(integrand), pointer, nopass :: f => null()
+      !! pointer to integrand procedure
+    real(real64), allocatable             :: par(:)
+      !! additional parameters passed to integrand procedure
+  contains
+    procedure :: eval => integral_table_integrand_proc_eval
+  end type
+
+  abstract interface
 
     function integrand(x, n_par, par) result(f) bind(c)
-      !! integrand for integral_table
+      !! integrand function in procedure-based call (pointer must still be valid when calling this%get)
 
       import :: c_double, c_int
 
@@ -32,15 +50,26 @@ module integral_table_m
         !! return integrand
     end function
 
+    function integral_table_integrand_eval(this, x) result(f)
+      !! integrand function in object-based call
+      import :: integral_table_integrand, real64
+      class(integral_table_integrand), intent(in) :: this
+      real(real64),                    intent(in) :: x
+        !! inner argument
+      real(real64)                                :: f
+        !! return integrand
+    end function
+
   end interface
 
   type integral_table
     !! lookup table for definite integrals
     !! Q(a,b) = integral_{a}^{b} f(x) dx
     !! uses a tree structure to store definite integrals over many sub-intervals of varying sizes
+    !! integrand passed via object (integral_table_integrand) or procedure (must still have valid pointer in this%get)
 
-    real(real64), allocatable :: par(:)
-      !! additional parameters passed to integrand
+    class(integral_table_integrand), allocatable :: intg
+      !! integrand object storing the function and its context
 
     real(real64), allocatable :: x(:)
       !! x nodes
@@ -52,13 +81,15 @@ module integral_table_m
     integer,      allocatable :: midpoints(:)
       !! interval midpoint indices: x(midpoints(iQ)) = (x(i1) + x(i2)) / 2
   contains
-    procedure :: init => integral_table_init
+    generic   :: init => integral_table_init_proc, integral_table_init_type
     procedure :: get  => integral_table_get
 
     procedure, private :: gauss => integral_table_gauss
+    procedure, private :: integral_table_init_proc
+    procedure, private :: integral_table_init_type
   end type
 
-  integer,      parameter :: NUM_GAUSS_LEGENDRE = 3
+  integer,      parameter :: NUM_GAUSS_LEGENDRE  = 3
     !! number of gauss-legendre nodes used for low-level integration
   real(real64), parameter :: X_GAUSS_LEGENDRE(3) = [- sqrt(3.0_real64 / 5.0_real64), 0.0, sqrt(3.0_real64 / 5.0_real64) ]
     !! gauss-legendre nodes
@@ -67,23 +98,22 @@ module integral_table_m
 
 contains
 
-  subroutine integral_table_init(this, xmin, xmax, intg, par, rtol, atol, xtol, logging)
-    class(integral_table), intent(out) :: this
-    real(real64),          intent(in)  :: xmin
+  subroutine integral_table_init_type(this, xmin, xmax, intg, rtol, atol, xtol, logging)
+    !! init integral table based on integrand type
+    class(integral_table),           intent(out) :: this
+    real(real64),                    intent(in)  :: xmin
       !! minimal supported x
-    real(real64),          intent(in)  :: xmax
+    real(real64),                    intent(in)  :: xmax
       !! maximal supported x
-    procedure(integrand)               :: intg
-      !! integrand
-    real(real64),          intent(in)  :: par(:)
-      !! additional parameters passed to integrand
-    real(real64),          intent(in)  :: rtol
+    class(integral_table_integrand), intent(in)  :: intg
+      !! integrand object
+    real(real64),                    intent(in)  :: rtol
       !! relative error tolerance
-    real(real64),          intent(in)  :: atol
+    real(real64),                    intent(in)  :: atol
       !! absolute error tolerance
-    real(real64),          intent(in)  :: xtol
+    real(real64),                    intent(in)  :: xtol
       !! minimum interval size for x
-    integer,               intent(in)  :: logging
+    integer,                         intent(in)  :: logging
       !! logging level
 
     integer, parameter :: MIN_LVL = 10
@@ -95,8 +125,8 @@ contains
     real(real64)              :: Q, err
     real(real64), allocatable :: global_x(:), global_Q(:), thread_x(:), thread_Q(:), tmp(:)
 
-    ! save parameters
-    this%par = par
+    ! save integrand, use local copy to make integral_table self-contained
+    this%intg = intg
 
     if(logging >= LOGGING_INFO) print "(A)", "Generating integral_table"
 
@@ -116,10 +146,10 @@ contains
     global_midpoints_n  = 1
     global_midpoints(1) = 0
     global_Q_n          = 1
-    global_Q(1)         = this%gauss(intg, xmin, xmax)
+    global_Q(1)         = this%gauss(xmin, xmax)
 
     do lvl = 1, max_lvl
-      n_intervals   = global_stack_n / 3
+      n_intervals = global_stack_n / 3
       if (n_intervals == 0) exit
 
       if(logging >= LOGGING_INFO) print "(I2,A,I2,A,I0)", lvl, " / ", max_lvl, ": ", n_intervals
@@ -160,10 +190,10 @@ contains
         thread_x(thread_x_n) = 0.5 * (global_x(i1) + global_x(i2))
 
         ! left sub-interval
-        thread_Q(thread_Q_n-1) = this%gauss(intg, global_x(i1), thread_x(thread_x_n))
+        thread_Q(thread_Q_n-1) = this%gauss(global_x(i1), thread_x(thread_x_n))
 
         ! right sub-interval
-        thread_Q(thread_Q_n) = this%gauss(intg, thread_x(thread_x_n), global_x(i2))
+        thread_Q(thread_Q_n) = this%gauss(thread_x(thread_x_n), global_x(i2))
 
         ! refinement: compare sum over the two sub-intervals to previous value for complete interval
         Q   = thread_Q(thread_Q_n-1) + thread_Q(thread_Q_n)
@@ -172,8 +202,8 @@ contains
           ! add 2 new intervals to thread-local stack, add global_x_n0 to identify points that are in thread-local memory
           thread_stack_n = thread_stack_n + 6
           thread_stack(thread_stack_n-5:thread_stack_n) = [ &
-            i1, global_x_n0 + thread_x_n, thread_Q_n-1,                   & ! left interval
-            global_x_n0 + thread_x_n, i2, thread_Q_n                      & ! right interval
+            i1, global_x_n0 + thread_x_n, thread_Q_n-1,     & ! left interval
+            global_x_n0 + thread_x_n, i2, thread_Q_n        & ! right interval
           ]
         end if
 
@@ -329,11 +359,37 @@ contains
     this%midpoints = global_midpoints(1:global_midpoints_n)
   end subroutine
 
-  recursive function integral_table_get(this, intg, a, b, rtol) result(Q)
+  subroutine integral_table_init_proc(this, xmin, xmax, intg, par, rtol, atol, xtol, logging)
+    !! init integral table based on procedure and parameter array
+    class(integral_table), intent(out) :: this
+    real(real64),          intent(in)  :: xmin
+      !! minimal supported x
+    real(real64),          intent(in)  :: xmax
+      !! maximal supported x
+    procedure(integrand)               :: intg
+      !! integrand (should be module or external procedure to avoid dangling pointer in integral_table%get)
+    real(real64),          intent(in)  :: par(:)
+      !! additional parameters passed to integrand
+    real(real64),          intent(in)  :: rtol
+      !! relative error tolerance
+    real(real64),          intent(in)  :: atol
+      !! absolute error tolerance
+    real(real64),          intent(in)  :: xtol
+      !! minimum interval size for x
+    integer,               intent(in)  :: logging
+      !! logging level
+
+    type(integral_table_integrand_proc) :: intg_type
+
+    intg_type%f => intg
+    intg_type%par = par
+
+    call this%init(xmin, xmax, intg_type, rtol, atol, xtol, logging)
+  end subroutine
+
+  recursive function integral_table_get(this, a, b, rtol) result(Q)
     !! get value of integral
     class(integral_table), intent(in) :: this
-    procedure(integrand)              :: intg
-      !! integrand
     real(real64),          intent(in) :: a
       !! lower integration bound
     real(real64),          intent(in) :: b
@@ -343,10 +399,10 @@ contains
     real(real64)                      :: Q
       !! return value of integral
 
-    integer      :: i1, i2, i3, j1, j2, j3, iQ
+    integer :: i1, i2, i3, j1, j2, j3, iQ
 
     if (b < a) then
-      Q = - this%get(intg, b, a, rtol)
+      Q = - this%get(b, a, rtol)
       return
     end if
 
@@ -372,7 +428,7 @@ contains
 
       if (i3 == 0) then
         ! both integration boundaries lie within the same unsplit interval => use gauss-legendre
-        Q = this%gauss(intg, a, b)
+        Q = this%gauss(a, b)
         return
       end if
 
@@ -408,7 +464,7 @@ contains
 
       if (i3 == 0) then
         ! unsplit interval => use gauss-legendre
-        Q = Q + this%gauss(intg, a, this%x(i2))
+        Q = Q + this%gauss(a, this%x(i2))
         exit
       end if
 
@@ -441,7 +497,7 @@ contains
 
       if (i3 == 0) then
         ! unsplit interval => use gauss-legendre
-        Q = Q + this%gauss(intg, this%x(i1), b)
+        Q = Q + this%gauss(this%x(i1), b)
         exit
       end if
 
@@ -460,11 +516,9 @@ contains
     end do
   end function
 
-  function integral_table_gauss(this, intg, a, b) result(Q)
+  function integral_table_gauss(this, a, b) result(Q)
     !! Gauss-Legendre quadrature
     class(integral_table), intent(in) :: this
-    procedure(integrand)              :: intg
-      !! integrand
     real(real64),          intent(in) :: a
       !! lower integration boundary
     real(real64),          intent(in) :: b
@@ -473,14 +527,25 @@ contains
       !! return value of integral
 
     integer      :: i
-    real(real64) :: x, w, f
+    real(real64) :: x, w
 
     Q = 0
     do i = 1, NUM_GAUSS_LEGENDRE
       x = 0.5 * (a + b) + 0.5 * (b - a) * X_GAUSS_LEGENDRE(i)
       w =                 0.5 * (b - a) * W_GAUSS_LEGENDRE(i)
-      Q = Q + w * intg(x, size(this%par), this%par)
+      Q = Q + w * this%intg%eval(x)
     end do
+  end function
+
+  function integral_table_integrand_proc_eval(this, x) result(f)
+    !! evaluate integrand
+    class(integral_table_integrand_proc), intent(in) :: this
+    real(real64),                         intent(in) :: x
+      !! inner argument
+    real(real64)                                     :: f
+      !! return integrand
+
+    f = this%f(x, size(this%par), this%par)
   end function
 
 end module

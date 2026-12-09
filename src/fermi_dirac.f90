@@ -150,7 +150,7 @@ contains
       !! return argument such that fd1h(x) == F
 
     integer      :: i
-    real(real64) :: s, t, u, w, z
+    real(real64) :: s, t, u
 
     ! denormalize function value
     u = F * GAMMA_FACTOR(6)

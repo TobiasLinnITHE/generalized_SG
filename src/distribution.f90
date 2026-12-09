@@ -4,7 +4,11 @@
 
 module distribution_m
 
+  ! when compiling with gfortran
   use, intrinsic :: iso_c_binding,   only: c_double, c_float128, c_int
+  ! when compiling with ifx (no c_float128 in iso_c_binding), use these two lines instead
+  ! use, intrinsic :: iso_c_binding,   only: c_double, c_int
+  ! use, intrinsic :: iso_fortran_env, only: c_float128 => real128
   use, intrinsic :: iso_fortran_env, only: real64, real128
   use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_negative_inf, ieee_positive_inf, ieee_is_finite
 
@@ -167,6 +171,9 @@ contains
     real(c_double)                    :: F
       !! return k-th derivative of distribution function
 
+    ! remove unused variable compiler warning
+    associate (ignored__ => k); end associate
+
     F = exp(eta)
   end function
 
@@ -270,7 +277,7 @@ contains
     if (k == 0) then
       I = eta2 - eta1
     else
-      I = itab_fd_1h(k)%get(fermi_dirac_1h_integrand, eta1, eta2, 5e-15)
+      I = itab_fd_1h(k)%get(eta1, eta2, 5e-15)
     end if
   end function
 
@@ -432,7 +439,7 @@ contains
     if (k == 0) then
       I = eta2 - eta1
     else
-      I = bt%itab(k)%get(band_tailing_integrand, eta1, eta2, 5e-15)
+      I = bt%itab(k)%get(eta1, eta2, 5e-15)
     end if
   end function
 
@@ -479,6 +486,10 @@ contains
       !! additional parameters: none
     real(c_float128)                    :: f
       !! return integrand
+
+    ! remove unused variable compiler warnings
+    associate (ignored__ => n_par); end associate
+    associate (ignored__ => par  ); end associate
 
     f = 2 * exp(x * x) / sqrt(PI_128)
   end function
@@ -721,7 +732,7 @@ contains
     if (k == 0) then
       I = eta2 - eta1
     else
-      I = gf%itab(k)%get(gauss_fermi_integrand, eta1, eta2, 5e-15)
+      I = gf%itab(k)%get(eta1, eta2, 5e-15)
     end if
   end function
 
