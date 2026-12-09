@@ -171,6 +171,9 @@ contains
     real(c_double)                    :: F
       !! return k-th derivative of distribution function
 
+    ! remove unused variable compiler warning
+    associate (ignored__ => k); end associate
+
     F = exp(eta)
   end function
 
@@ -483,6 +486,10 @@ contains
       !! additional parameters: none
     real(c_float128)                    :: f
       !! return integrand
+
+    ! remove unused variable compiler warnings
+    associate (ignored__ => n_par); end associate
+    associate (ignored__ => par  ); end associate
 
     f = 2 * exp(x * x) / sqrt(PI_128)
   end function

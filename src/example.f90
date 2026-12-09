@@ -4,7 +4,7 @@
 
 program example
 
-  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite, ieee_value, IEEE_NEGATIVE_INF, IEEE_POSITIVE_INF
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite, ieee_value
   use, intrinsic :: iso_c_binding,   only: c_double, c_int
   use, intrinsic :: iso_fortran_env, only: real64, real128
 

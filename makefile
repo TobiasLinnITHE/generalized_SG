@@ -3,17 +3,39 @@
 # See https://opensource.org/licenses/MIT
 
 FYPP = fypp
+
+# select the toolchain with: make COMPILER=gfortran (default) or make COMPILER=ifx
+COMPILER ?= gfortran
+
+ifeq (${COMPILER},ifx)
+# ---------------------------------------------------------------- Intel ifx/icx
+FC   = ifx
+# FOPT = -qopenmp -real-size 64 -fPIC -Wl,-z,execstack -module build/ -O0 -g -traceback -check all -fpe0 -init=snan,arrays -warn all
+FOPT = -qopenmp -real-size 64 -fPIC -Wl,-z,execstack -module build/ -O2
+
+MKLOPT = -I"${MKLROOT}/include"
+# FLIB = -L${MKLROOT}/lib -Wl,--start-group ${MKLROOT}/lib/libmkl_intel_lp64.a ${MKLROOT}/lib/libmkl_intel_thread.a ${MKLROOT}/lib/libmkl_core.a -Wl,--end-group -liomp5 -lpthread -lm -ldl
+FLIB = -L${MKLROOT}/lib -Wl,--no-as-needed -lmkl_intel_lp64 -lmkl_intel_thread -lmkl_core -liomp5 -lpthread -lm -ldl
+
+# gcc instead of icx, since example.c needs the GCC header quadmath.h; link the Intel Fortran runtime
+CC   = gcc
+COPT = -z execstack -O2 -I"include"
+CLIB = -L${CMPLR_ROOT}/lib -Wl,-rpath,${CMPLR_ROOT}/lib -lifcoremt -lifport -limf -lsvml -lintlc -lirc -lquadmath ${FLIB}
+
+else
+# ---------------------------------------------------------------- GNU gfortran/gcc
 FC   = gfortran
 # FOPT = -ffree-line-length-none -fopenmp -fdefault-real-8 -z execstack -J build/ -O0 -g3 -ggdb -fcheck=all -fbacktrace -finit-integer=-9999 -finit-real=-inf -ffpe-trap=invalid,zero,overflow
 FOPT = -ffree-line-length-none -fopenmp -fdefault-real-8 -z execstack -J build/ -O2
 
-MKLOPT     = -I"${MKLROOT}/include"
+MKLOPT = -I"${MKLROOT}/include"
 # FLIB = -L${MKLROOT}/lib -Wl,--start-group ${MKLROOT}/lib/libmkl_gf_lp64.a ${MKLROOT}/lib/libmkl_gnu_thread.a ${MKLROOT}/lib/libmkl_core.a -Wl,--end-group -lgomp -lpthread -lm -ldl
 FLIB = -L${MKLROOT}/lib -Wl,--no-as-needed -lmkl_gf_lp64 -lmkl_gnu_thread -lmkl_core -lgomp -lpthread -lm -ldl
 
 CC   = gcc
 COPT = -z execstack -O2 -I"include"
 CLIB = -lgfortran -lm -lquadmath ${FLIB}
+endif
 
 AR    = ar
 AROPT = rc
