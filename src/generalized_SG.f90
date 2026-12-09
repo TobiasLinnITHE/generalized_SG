@@ -9,23 +9,83 @@ module generalized_SG_m
   use, intrinsic :: iso_fortran_env, only: real64, real128
 
   use dual_m
-  use quad_m, only: quad
+  use quad_m, only: quad, integrand_derivatives_type_64
   use util_m, only: ber, expm1, int2str, log1p, LOGGING_SILENT, LOGGING_ERROR, LOGGING_INFO
 
   implicit none
 
   private
-  public :: distribution, inv_distribution, int_distribution
+  public :: distribution, distribution_genSG
+  public :: distribution_dist_genSG, distribution_inv_dist_genSG, distribution_int_dist_genSG
   public :: STATUS_SUCCESS, STATUS_INVALID_INPUT, STATUS_ITERATION_FAILED, STATUS_UNKNOWN_ERROR
   public :: get_edge_current
 
-  interface
+  type, abstract :: distribution
+    !! distribution function, its inverse and its integral
+    !! extend this type to pass the distribution (and any context it needs) to get_edge_current,
+    !! or use distribution_genSG if the distribution is given by three bind(c) procedures
+  contains
+    procedure(distribution_dist),     deferred :: dist
+    procedure(distribution_inv_dist), deferred :: inv_dist
+    procedure(distribution_int_dist), deferred :: int_dist
+  end type
 
-    function distribution(eta, k) result(F) bind(c)
+  type, extends(distribution) :: distribution_genSG
+    !! distribution given by three bind(c) procedures, usable from Fortran and C
+    procedure(distribution_dist_genSG),     pointer, nopass :: dist_genSG     => null()
+      !! pointer to cumulative distribution function
+    procedure(distribution_inv_dist_genSG), pointer, nopass :: inv_dist_genSG => null()
+      !! pointer to inverse of cumulative distribution function
+    procedure(distribution_int_dist_genSG), pointer, nopass :: int_dist_genSG => null()
+      !! pointer to integral over cumulative distribution function
+  contains
+    procedure :: init     => distribution_genSG_init
+    procedure :: dist     => distribution_genSG_dist
+    procedure :: inv_dist => distribution_genSG_inv_dist
+    procedure :: int_dist => distribution_genSG_int_dist
+  end type
+
+  abstract interface
+
+    function distribution_dist(this, eta, k) result(F)
       !! k-th derivative of cumulative distribution function
+      import distribution, real64
+      class(distribution), intent(in) :: this
+      real(real64),        intent(in) :: eta
+        !! normalized chemical potential
+      integer,             intent(in) :: k
+        !! derivative index with k in {0, 1, 2, 3, 4}
+      real(real64)                    :: F
+        !! return k-th derivative of distribution function
+    end function
 
-      import :: c_double, c_int
+    function distribution_inv_dist(this, F) result(eta)
+      !! inverse of cumulative distribution function
+      import distribution, real64
+      class(distribution), intent(in) :: this
+      real(real64),        intent(in) :: F
+        !! value of cumulative distribution function
+      real(real64)                    :: eta
+        !! return normalized chemical potential corresponding to F
+    end function
 
+    function distribution_int_dist(this, eta1, eta2, k) result(I)
+      !! integrate cumulative distribution function
+      import distribution, real64
+      class(distribution), intent(in) :: this
+      real(real64),        intent(in) :: eta1
+        !! lower bound
+      real(real64),        intent(in) :: eta2
+        !! upper bound
+      integer,             intent(in) :: k
+        !! integrand exponent
+      real(real64)                    :: I
+        !! return value of integral
+    end function
+
+    function distribution_dist_genSG(eta, k) result(F) bind(c)
+      !! k-th derivative of cumulative distribution function in procedure-based call
+      import c_double, c_int
       real(c_double), value, intent(in) :: eta
         !! normalized chemical potential
       integer(c_int), value, intent(in) :: k
@@ -34,22 +94,18 @@ module generalized_SG_m
         !! return k-th derivative of distribution function
     end function
 
-    function inv_distribution(F) result(eta) bind(c)
-      !! inverse of cumulative distribution function
-
-      import :: c_double
-
-      real(c_double), value, intent(in)  :: F
+    function distribution_inv_dist_genSG(F) result(eta) bind(c)
+      !! inverse of cumulative distribution function in procedure-based call
+      import c_double
+      real(c_double), value, intent(in) :: F
         !! value of cumulative distribution function
-      real(c_double)                     :: eta
-        !! output normalized chemical potential corresponding to F
+      real(c_double)                    :: eta
+        !! return normalized chemical potential corresponding to F
     end function
 
-    function int_distribution(eta1, eta2, k) result(I) bind(c)
-      !! integrate cumulative distribution function
-
-      import :: c_double, c_int
-
+    function distribution_int_dist_genSG(eta1, eta2, k) result(I) bind(c)
+      !! integrate cumulative distribution function in procedure-based call
+      import c_double, c_int
       real(c_double), value, intent(in) :: eta1
         !! lower bound
       real(c_double), value, intent(in) :: eta2
@@ -106,7 +162,7 @@ module generalized_SG_m
   integer,      parameter :: MAX_ITERATIONS = 20
     !! maximum number of Newton iterations in case 0
   integer,      parameter :: MIN_QUAD_LEVELS = 4
-    !! maximum number of levels in tanh-sinh quadrature (8 gives good performance and is accurate enough)
+    !! minimum number of levels in tanh-sinh quadrature
   integer,      parameter :: MAX_QUAD_LEVELS = 8
     !! maximum number of levels in tanh-sinh quadrature (8 gives good performance and is accurate enough)
   real(real64), parameter :: DETA_TOL = 1e-6_real64
@@ -138,6 +194,14 @@ module generalized_SG_m
     procedure :: print_info => edge_state_print_info
   end type
 
+  type, extends(integrand_derivatives_type_64) :: residual_integrand
+    !! internally used integrand for the quadrature when calculating the residual in case 0
+    class(distribution), pointer :: fdist => null()
+      !! distribution function
+  contains
+    procedure :: eval => residual_integrand_eval
+  end type
+
   type analytical_integration
     !! internally used to store parameters for analytical part of the residual calculation
 
@@ -153,27 +217,23 @@ module generalized_SG_m
 
 contains
 
-  subroutine get_edge_current(dist, inv_dist, int_dist, F, dpot, j, dj_dF, dj_ddpot, logging, status)
+  subroutine get_edge_current(fdist, F, dpot, j, dj_dF, dj_ddpot, logging, status)
     !! get normalized edge current by solving integral equation
-    procedure(distribution)     :: dist
-      !! cumulative distribution function
-    procedure(inv_distribution) :: inv_dist
-      !! inverse of cumulative distribution function
-    procedure(int_distribution) :: int_dist
-      !! integral over cumulative distribution function
-    real(real64),   intent(in)  :: F(2)
+    class(distribution), intent(in)  :: fdist
+      !! distribution function
+    real(real64),        intent(in)  :: F(2)
       !! normalized densities at left/right edge end-point (= F(etaL), F(etaR))
-    real(real64),   intent(in)  :: dpot
+    real(real64),        intent(in)  :: dpot
       !! normalized potential drop
-    real(real64),   intent(out) :: j
+    real(real64),        intent(out) :: j
       !! output normalized current density on edge
-    real(real64),   intent(out) :: dj_dF(2)
+    real(real64),        intent(out) :: dj_dF(2)
       !! output derivative of j wrt F
-    real(real64),   intent(out) :: dj_ddpot
+    real(real64),        intent(out) :: dj_ddpot
       !! output derivative of j wrt dpot
-    integer,        intent(in)  :: logging
+    integer,             intent(in)  :: logging
       !! logging level
-    integer,        intent(out) :: status
+    integer,             intent(out) :: status
       !! output status code
 
     logical          :: flip_edge
@@ -195,19 +255,19 @@ contains
     ! initialize edge state
     if (flip_edge) then
       ! keep potential drop positive by flipping edge direction
-      call es%init(dist, inv_dist, [F(2), F(1)], - dpot)
+      call es%init(fdist, [F(2), F(1)], - dpot)
     else
-      call es%init(dist, inv_dist, F, dpot)
+      call es%init(fdist, F, dpot)
     end if
 
     ! debug info
     if (logging >= LOGGING_INFO) call es%print_info()
 
     ! perform actual calculation of current
-    call calc_current(es, dist, int_dist, j, dj_dF, dj_ddpot, logging, status)
+    call calc_current(es, fdist, j, dj_dF, dj_ddpot, logging, status)
     if (status /= STATUS_SUCCESS) return
 
-    ! use symmetry: j(nL, nR, dpot) = - j (nR, nL, -dpot)
+    ! use symmetry: j(FL, FR, dpot) = - j (FR, FL, -dpot)
     if (flip_edge) then
       ! j is negated, dj/dn negated + reversed, dj/ddpot unchanged (negated twice)
       j     = - j
@@ -226,25 +286,24 @@ contains
   end subroutine
 
 
-  subroutine edge_state_init(this, dist, inv_dist, F, dpot)
+  subroutine edge_state_init(this, fdist, F, dpot)
     !! initialize edge state
-    class(edge_state), intent(out) :: this
-    procedure(distribution)        :: dist
-    procedure(inv_distribution)    :: inv_dist
-      !! inverse distribution function
-    real(real64),      intent(in)  :: F(2)
+    class(edge_state),   intent(out) :: this
+    class(distribution), intent(in)  :: fdist
+      !! distribution function
+    real(real64),        intent(in)  :: F(2)
       !! normalized densities at left/right edge end-point (same as F)
-    real(real64),      intent(in)  :: dpot
+    real(real64),        intent(in)  :: dpot
       !! normalized potential drop
 
     this%F    = F
     this%dpot = dpot
 
     ! get chemical potential at edge endpoints
-    this%eta(1) = inv_dist(this%F(1))
-    this%eta(2) = inv_dist(this%F(2))
-    this%deta_dF(1) = 1 / dist(this%eta(1), 1)
-    this%deta_dF(2) = 1 / dist(this%eta(2), 1)
+    this%eta(1) = fdist%inv_dist(this%F(1))
+    this%eta(2) = fdist%inv_dist(this%F(2))
+    this%deta_dF(1) = 1 / fdist%dist(this%eta(1), 1)
+    this%deta_dF(2) = 1 / fdist%dist(this%eta(2), 1)
 
     ! chemical potential drop
     this%deta = this%eta(2) - this%eta(1)
@@ -286,22 +345,20 @@ contains
   end subroutine
 
 
-  subroutine calc_current(es, dist, int_dist, j, dj_dF, dj_ddpot, logging, status)
+  subroutine calc_current(es, fdist, j, dj_dF, dj_ddpot, logging, status)
     !! calculate current
-    type(edge_state), intent(in)  :: es
-    procedure(distribution)       :: dist
-      !! cumulative distribution function
-    procedure(int_distribution)   :: int_dist
-      !! integral over cumulative distribution function
-    real(real64),     intent(out) :: j
+    type(edge_state),    intent(in)  :: es
+    class(distribution), intent(in)  :: fdist
+      !! distribution function
+    real(real64),        intent(out) :: j
       !! output edge current
-    real(real64),     intent(out) :: dj_dF(2)
+    real(real64),        intent(out) :: dj_dF(2)
       !! output derivatives of j wrt n
-    real(real64),     intent(out) :: dj_ddpot
+    real(real64),        intent(out) :: dj_ddpot
       !! output derivative of j wrt dpot
-    integer,          intent(in)  :: logging
+    integer,             intent(in)  :: logging
       !! logging level
-    integer,          intent(out) :: status
+    integer,             intent(out) :: status
       !! output status code
 
     real(real64) :: dj_deta(2)
@@ -312,23 +369,23 @@ contains
     select case (es%case)
     case (CASE0A, CASE0B, CASE0C)
       ! general case with newton iteration
-      call case_0(es, dist, int_dist, j, dj_deta, dj_ddpot, logging, status)
+      call case_0(es, fdist, j, dj_deta, dj_ddpot, logging, status)
 
     case (CASE1A)
       ! dpot > 0, deta ~ dpot
-      call case_1a(es, int_dist, j, dj_deta, dj_ddpot)
+      call case_1a(es, fdist, j, dj_deta, dj_ddpot)
 
     case (CASE1B)
       ! dpot > 0, deta ~ 0
-      call case_1b(es, dist, j, dj_deta, dj_ddpot)
+      call case_1b(es, fdist, j, dj_deta, dj_ddpot)
 
     case (CASE2A)
       ! dpot ~ 0, deta > 0
-      call case_2a(es, int_dist, j, dj_deta, dj_ddpot)
+      call case_2a(es, fdist, j, dj_deta, dj_ddpot)
 
     case (CASE2B)
       ! dpot ~ 0, deta ~ 0
-      call case_2b(es, dist, j, dj_deta, dj_ddpot)
+      call case_2b(es, fdist, j, dj_deta, dj_ddpot)
 
     end select
 
@@ -336,21 +393,19 @@ contains
     dj_dF = dj_deta * es%deta_dF
   end subroutine
 
-  subroutine case_0(es, dist, int_dist, j, dj_deta, dj_ddpot, logging, status)
-    type(edge_state), intent(in)  :: es
-    procedure(distribution)       :: dist
-      !! cumulative distribution function
-    procedure(int_distribution)   :: int_dist
-      !! integral over cumulative distribution function
-    real(real64),     intent(out) :: j
+  subroutine case_0(es, fdist, j, dj_deta, dj_ddpot, logging, status)
+    type(edge_state),    intent(in)  :: es
+    class(distribution), intent(in)  :: fdist
+      !! distribution function
+    real(real64),        intent(out) :: j
       !! output edge current
-    real(real64),     intent(out) :: dj_deta(2)
+    real(real64),        intent(out) :: dj_deta(2)
       !! output derivatives of j wrt eta
-    real(real64),     intent(out) :: dj_ddpot
+    real(real64),        intent(out) :: dj_ddpot
       !! output derivative of j wrt dpot
-    integer,          intent(in)  :: logging
+    integer,             intent(in)  :: logging
       !! logging level
-    integer,          intent(out) :: status
+    integer,             intent(out) :: status
       !! output status code
 
     integer                      :: iteration
@@ -359,7 +414,7 @@ contains
     type(analytical_integration) :: an
 
     ! get initial range for j
-    call get_j_range(es, int_dist, j_min, j_max)
+    call get_j_range(es, fdist, j_min, j_max)
 
     ! initial guess for j: enhanced diffusion approximation
     call get_j_approx(es, j)
@@ -378,7 +433,7 @@ contains
     if ((t < t_min) .or. (t > t_max)) t = 0.5 * (t_min + t_max)
 
     ! initialize params for analytical part of integration
-    call init_analytical_integration(es, dist, an)
+    call init_analytical_integration(es, fdist, an)
 
     if (logging >= LOGGING_INFO) then
       print "(A,ES24.16E3)", "t_min = ", t_min
@@ -404,7 +459,7 @@ contains
       end if
 
       ! evaluate residual and get Newton update
-      call residual(es, an, dist, t, res, dres_dt, dres_deta, dres_ddpot, j, dj_dt, dj_deta, dj_ddpot)
+      call residual(es, an, fdist, t, res, dres_dt, dres_deta, dres_ddpot, j, dj_dt, dj_deta, dj_ddpot)
 
       ! Newton update
       t_update = - res / dres_dt
@@ -444,24 +499,24 @@ contains
     end do
 
     ! get current + derivatives with implicit differentiation
-    call residual(es, an, dist, t, res, dres_dt, dres_deta, dres_ddpot, j, dj_dt, dj_deta, dj_ddpot)
+    call residual(es, an, fdist, t, res, dres_dt, dres_deta, dres_ddpot, j, dj_dt, dj_deta, dj_ddpot)
     dj_deta  = dj_deta  - dres_deta  * dj_dt / dres_dt
     dj_ddpot = dj_ddpot - dres_ddpot * dj_dt / dres_dt
   end subroutine
 
-  subroutine get_j_range(es, int_dist, j_min, j_max)
+  subroutine get_j_range(es, fdist, j_min, j_max)
     !! get the valid range for j for the general case (CASE0A, CASE0B, CASE0C)
-    type(edge_state), intent(in)  :: es
-    procedure(int_distribution)   :: int_dist
-      !! integral over cumulative distribution function
-    real(real64),     intent(out) :: j_min
+    type(edge_state),    intent(in)  :: es
+    class(distribution), intent(in)  :: fdist
+      !! distribution function
+    real(real64),        intent(out) :: j_min
       !! output lower bound of j
-    real(real64),     intent(out) :: j_max
+    real(real64),        intent(out) :: j_max
       !! output upper bound of j
 
     select case (es%case)
     case (CASE0A)
-      j_min = int_dist(es%eta(2) - es%dpot, es%eta(2), -1)
+      j_min = fdist%int_dist(es%eta(2) - es%dpot, es%eta(2), -1)
       j_min = es%dpot * (es%dpot - es%deta) / j_min
       j_max = es%F(1) * (es%dpot - es%deta)
 
@@ -550,12 +605,13 @@ contains
     dj_dt      = es%dpot * es%F(1) * es%deta_sgn * e
   end subroutine
 
-  subroutine residual(es, an, dist, t, res, dres_dt, dres_deta, dres_ddpot, j, dj_dt, dj_deta, dj_ddpot)
+  subroutine residual(es, an, fdist, t, res, dres_dt, dres_deta, dres_ddpot, j, dj_dt, dj_deta, dj_ddpot)
     !! calculate residual for newton iteration of case 0
     type(edge_state),             intent(in)  :: es
     type(analytical_integration), intent(in)  :: an
       !! parameters and coefficients for analytical part of integral
-    procedure(distribution)                   :: dist
+    class(distribution), target,  intent(in)  :: fdist
+      !! distribution function
     real(real64),                 intent(in)  :: t
       !! transformed solution variables
     real(real64),                 intent(out) :: res
@@ -575,7 +631,8 @@ contains
     real(real64),                 intent(out) :: dj_ddpot
       !! output derivative of j wrt dpot
 
-    real(real64) :: par(3), offset_cutoff, dres_dpar(3), dres_dcutoff, dres_ddeta
+    real(real64)             :: par(3), offset_cutoff, dres_dpar(3), dres_dcutoff, dres_ddeta
+    type(residual_integrand) :: intg
 
     ! transform: j = dpot * FL * (1 - deta_sgn * exp(-t))
     call transform_t_to_j(es, t, j, dj_deta, dj_ddpot, dj_dt)
@@ -589,7 +646,8 @@ contains
     ! being slightly out of the bounds for j.
     par = [j, es%dpot, es%eta(1)]
     offset_cutoff = es%deta_sgn * an%cutoff
-    call quad(integrand, offset_cutoff, es%deta, par, res, dres_dcutoff, dres_ddeta, dres_dpar, min_levels = MIN_QUAD_LEVELS, max_levels = MAX_QUAD_LEVELS)
+    intg%fdist => fdist
+    call quad(intg, offset_cutoff, es%deta, par, res, dres_dcutoff, dres_ddeta, dres_dpar, min_levels = MIN_QUAD_LEVELS, max_levels = MAX_QUAD_LEVELS)
     dres_dt      = dres_dpar(1) * dj_dt
     dres_deta(1) = dres_dcutoff * es%deta_sgn * an%dcutoff_detaL - dres_ddeta + dres_dpar(3) + dres_dpar(1) * dj_deta(1)
     dres_deta(2) = dres_ddeta
@@ -600,55 +658,52 @@ contains
 
     ! res = integral - 1 == 0
     res = res - 1
+  end subroutine
 
-  contains
+  subroutine residual_integrand_eval(this, x, par, f, df_dx, df_dpar)
+    !! integrand u(eta) = F / (dpot * F - j) for the quadrature part of the case 0 residual
+    class(residual_integrand), intent(in)  :: this
+    real(real64),              intent(in)  :: x
+      !! chemical potential relative to etaL
+    real(real64),              intent(in)  :: par(:)
+      !! par = [j, dpot, etaL]
+    real(real64),              intent(out) :: f
+      !! output integrand u(eta)
+    real(real64),              intent(out) :: df_dx
+      !! output derivative of u wrt eta
+    real(real64),              intent(out) :: df_dpar(:)
+      !! df_dpar = [du_dj, du_ddpot, du_detaL]
 
-    subroutine integrand(offset, n_par, par, u, du_deta, du_dpar) bind(c)
-      real(c_double), value, intent(in)  :: offset
-        !! chemical potential relative to etaL
-      integer(c_int), value, intent(in)  :: n_par
-        !! number of additional parameters
-      real(c_double),        intent(in)  :: par(n_par)
-        !! par = [j, dpot, etaL]
-      real(c_double),        intent(out) :: u
-        !! output integrand u(eta)
-      real(c_double),        intent(out) :: du_deta
-        !! output derivative of u wrt eta
-      real(c_double),        intent(out) :: du_dpar(n_par)
-        !! du_dpar = [du_dj, du_ddpot, du_detaL]
+    real(real64) :: F0, dF0_deta, q
 
-      real(real64) :: F, dF_deta, q
-
-      associate (j => par(1), dpot => par(2), du_dj => du_dpar(1), du_ddpot => du_dpar(2), du_detaL => du_dpar(3))
-        ! u = F / (dpot * F - j)
-        F        = dist(par(3) + offset, 0)
-        dF_deta  = dist(par(3) + offset, 1)
-        q        = dpot * F - j
-        u        = F / q
-        du_deta  = (1 - u * dpot) / q * dF_deta
-        du_dj    = u / q
-        du_ddpot = - u**2
-        du_detaL = du_deta
-      end associate
-    end subroutine
-
+    associate (j => par(1), dpot => par(2), du_dj => df_dpar(1), du_ddpot => df_dpar(2), du_detaL => df_dpar(3))
+      ! u = F / (dpot * F - j)
+      F0       = this%fdist%dist(par(3) + x, 0)
+      dF0_deta = this%fdist%dist(par(3) + x, 1)
+      q        = dpot * F0 - j
+      f        = F0 / q
+      df_dx    = (1 - f * dpot) / q * dF0_deta
+      du_dj    = f / q
+      du_ddpot = - f**2
+      du_detaL = df_dx
+    end associate
   end subroutine
 
 
 
-  subroutine init_analytical_integration(es, dist, an)
+  subroutine init_analytical_integration(es, fdist, an)
     !! initialize parameters for the analytical part of the residual calculation
     type(edge_state),             intent(in)  :: es
-    procedure(distribution)                   :: dist
-      !! cumulative distribution function
+    class(distribution),          intent(in)  :: fdist
+      !! distribution function
     type(analytical_integration), intent(out) :: an
 
     real(real64) :: FL2, FL3
 
     ! get cutoff such that F can be approximated by a linear function around etaL +/- cutoff
     ! use second derivative to estimate error of first order Taylor
-    FL2 = dist(es%eta(1), 2)
-    FL3 = dist(es%eta(1), 3)
+    FL2 = fdist%dist(es%eta(1), 2)
+    FL3 = fdist%dist(es%eta(1), 3)
     an%cutoff        = CUTOFF_SAFETY * sqrt(2 * EPS * es%F(1) / abs(FL2))
     an%dcutoff_detaL = (1.0 / es%deta_dF(1) - es%F(1) * FL3 / FL2) * EPS / (4 * an%cutoff * abs(FL2))
 
@@ -707,17 +762,17 @@ contains
     dres_ddpot   = dres_ddpot   + (an%dscaling_ddpot * j + an%scaling * dj_ddpot) * logarithm + an%dconst_ddpot
   end subroutine
 
-  subroutine case_1a(es, int_dist, j, dj_deta, dj_ddpot)
+  subroutine case_1a(es, fdist, j, dj_deta, dj_ddpot)
     !! dpot >> 0 and deta ~ dpot
     !! numerically difficult to evaluate, need to use quad precision
-    type(edge_state), intent(in)  :: es
-    procedure(int_distribution)   :: int_dist
-      !! integral over cumulative distribution function
-    real(real64),     intent(out) :: j
+    type(edge_state),    intent(in)  :: es
+    class(distribution), intent(in)  :: fdist
+      !! distribution function
+    real(real64),        intent(out) :: j
       !! output normalized current density on edge
-    real(real64),     intent(out) :: dj_deta(2)
+    real(real64),        intent(out) :: dj_deta(2)
       !! output derivative of j wrt eta
-    real(real64),     intent(out) :: dj_ddpot
+    real(real64),        intent(out) :: dj_ddpot
       !! output derivative of j wrt dpot
 
     integer               :: k
@@ -726,7 +781,7 @@ contains
 
     ! get I_k = integral_etaL^etaR F(eta)^k deta for k = -5 to 0
     do k = -5, -1
-      Itmp = int_dist(es%eta(1), es%eta(2), k)
+      Itmp = fdist%int_dist(es%eta(1), es%eta(2), k)
       call init_dual(I(k), real(Itmp, kind = real128), dx = real([- es%F(1)**k, es%F(2)**k, 0.0], kind = real128))
     end do
     call init_dual(I(0), real(es%deta, kind = real128), dx = [-1.0_real128, 1.0_real128, 0.0_real128])
@@ -778,16 +833,16 @@ contains
     dj_ddpot = real(jd%dx(3),   kind = real64)
   end subroutine
 
-  subroutine case_1b(es, dist, j, dj_deta, dj_ddpot)
+  subroutine case_1b(es, fdist, j, dj_deta, dj_ddpot)
     !! |dpot| >> 0 and deta ~ 0
-    type(edge_state), intent(in)  :: es
-    procedure(distribution)       :: dist
-      !! cumulative distribution function
-    real(real64),     intent(out) :: j
+    type(edge_state),    intent(in)  :: es
+    class(distribution), intent(in)  :: fdist
+      !! distribution function
+    real(real64),        intent(out) :: j
       !! output normalized current density on edge
-    real(real64),     intent(out) :: dj_deta(2)
+    real(real64),        intent(out) :: dj_deta(2)
       !! output derivative of j wrt eta
-    real(real64),     intent(out) :: dj_ddpot
+    real(real64),        intent(out) :: dj_ddpot
       !! output derivative of j wrt dpot
 
     integer              :: k
@@ -802,7 +857,7 @@ contains
 
     ! evaluate distribution and derivatives at mean chemical potential
     do k = 0, 4
-      Ftmp(k) = dist(eta3%x, k)
+      Ftmp(k) = fdist%dist(eta3%x, k)
     end do
     do k = 0, 3
       call init_dual(F(k), Ftmp(k), dx = Ftmp(k+1) * [0.5, 0.5, 0.0])
@@ -852,16 +907,16 @@ contains
     dj_ddpot = jd%dx(3)
   end subroutine
 
-  subroutine case_2a(es, int_dist, j, dj_deta, dj_ddpot)
+  subroutine case_2a(es, fdist, j, dj_deta, dj_ddpot)
     !! dpot ~ 0 and |deta| >> 0
-    type(edge_state), intent(in)  :: es
-    procedure(int_distribution)   :: int_dist
-      !! integral over cumulative distribution function
-    real(real64),     intent(out) :: j
+    type(edge_state),    intent(in)  :: es
+    class(distribution), intent(in)  :: fdist
+      !! distribution function
+    real(real64),        intent(out) :: j
       !! output normalized current density on edge
-    real(real64),     intent(out) :: dj_deta(2)
+    real(real64),        intent(out) :: dj_deta(2)
       !! output derivative of j wrt eta
-    real(real64),     intent(out) :: dj_ddpot
+    real(real64),        intent(out) :: dj_ddpot
       !! output derivative of j wrt dpot
 
     integer              :: k
@@ -872,7 +927,7 @@ contains
 
     ! get I_k = integral_etaL^etaR F(eta)^k deta for k = 0 to 5
     do k = 1, 5
-      Itmp = int_dist(es%eta(1), es%eta(2), k)
+      Itmp = fdist%int_dist(es%eta(1), es%eta(2), k)
       call init_dual(I(k), Itmp, dx = [-es%F(1)**k, es%F(2)**k, 0.0_real64])
     end do
 
@@ -898,16 +953,16 @@ contains
     dj_ddpot = jd%dx(3)
   end subroutine
 
-  subroutine case_2b(es, dist, j, dj_deta, dj_ddpot)
+  subroutine case_2b(es, fdist, j, dj_deta, dj_ddpot)
     !! dpot ~ 0 and deta ~ 0
-    type(edge_state), intent(in)  :: es
-    procedure(distribution)        :: dist
-      !! cumulative distribution function
-    real(real64),     intent(out) :: j
+    type(edge_state),    intent(in)  :: es
+    class(distribution), intent(in)  :: fdist
+      !! distribution function
+    real(real64),        intent(out) :: j
       !! output normalized current density on edge
-    real(real64),     intent(out) :: dj_deta(2)
+    real(real64),        intent(out) :: dj_deta(2)
       !! output derivative of j wrt eta
-    real(real64),     intent(out) :: dj_ddpot
+    real(real64),        intent(out) :: dj_ddpot
       !! output derivative of j wrt dpot
 
     integer              :: k
@@ -921,7 +976,7 @@ contains
 
     ! evaluate distribution and derivatives at mean chemical potential
     do k = 0, 3
-      Ftmp(k) = dist(eta3%x, k)
+      Ftmp(k) = fdist%dist(eta3%x, k)
     end do
     do k = 0, 2
       call init_dual(F(k), Ftmp(k), dx = Ftmp(k+1) * [0.5, 0.5, 0.0])
@@ -935,5 +990,59 @@ contains
     dj_deta  = jd%dx(1:2)
     dj_ddpot = jd%dx(3)
   end subroutine
+
+  subroutine distribution_genSG_init(this, dist_genSG, inv_dist_genSG, int_dist_genSG)
+    !! initialize distribution from procedures
+    class(distribution_genSG), intent(out) :: this
+    procedure(distribution_dist_genSG)     :: dist_genSG
+      !! cumulative distribution function (module or external procedure)
+    procedure(distribution_inv_dist_genSG) :: inv_dist_genSG
+      !! inverse of cumulative distribution function (module or external procedure)
+    procedure(distribution_int_dist_genSG) :: int_dist_genSG
+      !! integral over cumulative distribution function (module or external procedure)
+
+    this%dist_genSG     => dist_genSG
+    this%inv_dist_genSG => inv_dist_genSG
+    this%int_dist_genSG => int_dist_genSG
+  end subroutine
+
+  function distribution_genSG_dist(this, eta, k) result(F)
+    !! k-th derivative of cumulative distribution function
+    class(distribution_genSG), intent(in) :: this
+    real(real64),              intent(in) :: eta
+      !! normalized chemical potential
+    integer,                   intent(in) :: k
+      !! derivative index with k in {0, 1, 2, 3, 4}
+    real(real64)                          :: F
+      !! return k-th derivative of distribution function
+
+    F = this%dist_genSG(eta, int(k, kind = c_int))
+  end function
+
+  function distribution_genSG_inv_dist(this, F) result(eta)
+    !! inverse of cumulative distribution function
+    class(distribution_genSG), intent(in) :: this
+    real(real64),              intent(in) :: F
+      !! value of cumulative distribution function
+    real(real64)                          :: eta
+      !! return normalized chemical potential corresponding to F
+
+    eta = this%inv_dist_genSG(F)
+  end function
+
+  function distribution_genSG_int_dist(this, eta1, eta2, k) result(I)
+    !! integrate cumulative distribution function
+    class(distribution_genSG), intent(in) :: this
+    real(real64),              intent(in) :: eta1
+      !! lower bound
+    real(real64),              intent(in) :: eta2
+      !! upper bound
+    integer,                   intent(in) :: k
+      !! integrand exponent
+    real(real64)                          :: I
+      !! return value of integral
+
+    I = this%int_dist_genSG(eta1, eta2, int(k, kind = c_int))
+  end function
 
 end module

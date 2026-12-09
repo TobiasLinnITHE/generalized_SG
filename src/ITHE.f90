@@ -14,7 +14,7 @@ module ITHE_m
   ! use, intrinsic :: iso_fortran_env, only: c_float128 => real128
   use, intrinsic :: iso_fortran_env, only: real64, real128
 
-  use generalized_SG_m, only: distribution, inv_distribution, int_distribution, get_edge_current
+  use generalized_SG_m, only: distribution_genSG, distribution_dist_genSG, distribution_inv_dist_genSG, distribution_int_dist_genSG, get_edge_current
   use cheb_table_m,     only: cheb_table, funct
   use integral_table_m, only: integral_table, integrand
   use quad_m,           only: quad, integrand_proc_64, integrand_proc_128, integrand_derivatives_proc_64, integrand_derivatives_proc_128
@@ -209,18 +209,20 @@ contains
     integer(c_int), value, intent(in)  :: logging
     integer(c_int),        intent(out) :: status
 
-    integer                               :: fstatus
-    real(real64)                          :: F(2), dj_dF(2)
-    procedure(distribution),      pointer :: fdist
-    procedure(inv_distribution),  pointer :: finv_dist
-    procedure(int_distribution),  pointer :: fint_dist
+    integer                                         :: fstatus
+    real(real64)                                    :: F(2), dj_dF(2)
+    procedure(distribution_dist_genSG),     pointer :: fdist
+    procedure(distribution_inv_dist_genSG), pointer :: finv_dist
+    procedure(distribution_int_dist_genSG), pointer :: fint_dist
+    type(distribution_genSG)                        :: dist_genSG
 
     call c_f_procpointer(    dist,     fdist)
     call c_f_procpointer(inv_dist, finv_dist)
     call c_f_procpointer(int_dist, fint_dist)
+    call dist_genSG%init(fdist, finv_dist, fint_dist)
 
     F = [FL, FR]
-    call get_edge_current(fdist, finv_dist, fint_dist, F, dpot, j, dj_dF, dj_ddpot, int(logging), fstatus)
+    call get_edge_current(dist_genSG, F, dpot, j, dj_dF, dj_ddpot, int(logging), fstatus)
     dj_dFL = dj_dF(1)
     dj_dFR = dj_dF(2)
     status = int(fstatus, c_int)
